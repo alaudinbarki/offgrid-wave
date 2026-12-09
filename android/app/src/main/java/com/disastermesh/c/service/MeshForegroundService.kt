@@ -54,6 +54,15 @@ class MeshForegroundService : Service() {
     private val joinedChannelKeys = mutableMapOf<String, ByteArray>()
 
     var onDecryptedMessage: (senderId: ByteArray, plaintext: ByteArray) -> Unit = { _, _ -> }
+    var onSosReceived: (senderId: ByteArray, payload: ByteArray) -> Unit = { _, _ -> }
+
+    /** The id of the last DATA envelope sent, so a caller can poll [deliveryStatus] on it. */
+    var lastSentDataEnvelopeId: ByteArray? = null
+        private set
+
+    /** This node's own Noise identity public key, to be shared with peers so they can
+     * address a [sendDirectMessage] call's `recipientStaticKey` back to it. */
+    val localPublicKey: ByteArray get() = identity.publicKey
 
     override fun onCreate() {
         super.onCreate()
@@ -82,14 +91,24 @@ class MeshForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** [peerId] is the transport-level connection to write to (whatever the BLE transport
+     * reported via peer discovery). [recipientStaticKey] is the recipient's Noise identity
+     * key. The Noise session is keyed by that identity (`peerIdHex(recipientStaticKey)`), not
+     * by [peerId], because that's the only key a reply can be classified under on the way back
+     * in — [handleReceivedEnvelope] always keys by `peerIdHex(envelope.senderId)`, and
+     * `envelope.senderId` on a reply is the sender's own static key. */
     fun sendDirectMessage(peerId: String, recipientStaticKey: ByteArray, plaintext: ByteArray) {
-        if (!sessionManager.isEstablished(peerId)) {
-            val handshakeMsg = sessionManager.initiateHandshake(peerId)
+        val sessionKey = peerIdHex(recipientStaticKey)
+        if (!sessionManager.isEstablished(sessionKey)) {
+            val handshakeMsg = sessionManager.initiateHandshake(sessionKey)
             bleTransport.send(peerId, MessageEnvelope(randomId(), MessageType.HANDSHAKE, 0, identity.publicKey, handshakeMsg))
             return // caller retries the send once the handshake completes.
         }
-        val ciphertext = sessionManager.encryptData(peerId, plaintext) ?: return
-        router.send(MessageEnvelope(randomId(), MessageType.DATA, RELAY_HOP_CAP, identity.publicKey, ciphertext, recipientStaticKey))
+        val ciphertext = sessionManager.encryptData(sessionKey, plaintext) ?: return
+        val envelope = MessageEnvelope(randomId(), MessageType.DATA, RELAY_HOP_CAP, identity.publicKey, ciphertext, recipientStaticKey)
+        lastSentDataEnvelopeId = envelope.id
+        receiptTracker.onSent(envelope.id)
+        router.send(envelope)
     }
 
     fun sendChannelMessage(channelName: String, plaintext: ByteArray) {
@@ -100,6 +119,23 @@ class MeshForegroundService : Service() {
     fun joinChannel(channelName: String) {
         joinedChannelKeys[channelName] = ChannelKeyDerivation.deriveKey(channelName)
     }
+
+    /** Starts the SOS beacon's capped-exponential-backoff rebroadcast. The hosting app is
+     * responsible for calling [onSosTick] periodically (e.g. from a repeating Handler/Timer)
+     * so the beacon can rebroadcast or stop. */
+    fun sendSos(location: Pair<Double, Double>?) {
+        sosBeacon.start(location)
+    }
+
+    fun onSosTick() {
+        sosBeacon.onTick()
+    }
+
+    fun acknowledgeSos() {
+        sosBeacon.acknowledge()
+    }
+
+    fun deliveryStatus(envelopeId: ByteArray) = receiptTracker.statusOf(envelopeId)
 
     private fun handleReceivedEnvelope(envelope: MessageEnvelope, transport: com.disastermesh.c.transport.Transport) {
         if (envelope.type == MessageType.HANDSHAKE) {
@@ -115,14 +151,27 @@ class MeshForegroundService : Service() {
 
     private fun handleDelivered(envelope: MessageEnvelope) {
         when (envelope.type) {
-            MessageType.DATA -> sessionManager.decryptData(peerIdHex(envelope.senderId), envelope.payload)
-                ?.let { onDecryptedMessage(envelope.senderId, it) }
+            MessageType.DATA -> sessionManager.decryptData(peerIdHex(envelope.senderId), envelope.payload)?.let {
+                onDecryptedMessage(envelope.senderId, it)
+                sendAck(envelope)
+            }
             MessageType.CHANNEL -> joinedChannelKeys.values.firstNotNullOfOrNull { key -> ChannelMessageCodec.decrypt(key, envelope.payload) }
                 ?.let { onDecryptedMessage(envelope.senderId, it) }
-            else -> {}
+            MessageType.ACK -> receiptTracker.onAckReceived(envelope.payload)
+            MessageType.SOS -> onSosReceived(envelope.senderId, envelope.payload)
+            MessageType.HANDSHAKE -> {}
         }
         store.hold(envelope)
         persistStore()
+    }
+
+    /** Sends a receipt back to the DATA envelope's sender, carrying the original envelope's id
+     * as the ack's payload, so the sender's [DeliveryReceiptTracker] can mark it delivered.
+     * Routed through the mesh ([router].send, addressed via recipientId) rather than a direct
+     * transport write, since the original sender may be more than one hop away. */
+    private fun sendAck(dataEnvelope: MessageEnvelope) {
+        val ack = MessageEnvelope(randomId(), MessageType.ACK, RELAY_HOP_CAP, identity.publicKey, dataEnvelope.id, dataEnvelope.senderId)
+        router.send(ack)
     }
 
     private fun persistStore() {
