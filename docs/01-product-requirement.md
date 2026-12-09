@@ -40,7 +40,7 @@ rejection or unreliable behavior.
 
 ## Pricing / distribution
 
-Free, open source (Unlicense). Android: APK via GitHub Releases, same as
+Free, open source (MIT). Android: APK via GitHub Releases, same as
 the sibling apps. iOS: source available on GitHub for anyone to build
 and sideload/TestFlight themselves; App Store distribution is a future
 decision, not committed to in this plan, since Apple's review process

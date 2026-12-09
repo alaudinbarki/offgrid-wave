@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="License: Unlicense" src="https://img.shields.io/badge/license-Unlicense-blue.svg"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
   <img alt="Platform: Android + iOS" src="https://img.shields.io/badge/platform-Android%20%2B%20iOS-blueviolet.svg">
   <img alt="Status: in development" src="https://img.shields.io/badge/status-in%20development-orange.svg">
   <a href="CONTRIBUTING.md"><img alt="PRs welcome" src="https://img.shields.io/badge/PRs-welcome-brightgreen.svg"></a>
@@ -106,4 +106,4 @@ apps).
 
 ## License
 
-Released into the public domain under [The Unlicense](LICENSE).
+Released under the [MIT License](LICENSE).
