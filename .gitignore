@@ -1,0 +1,29 @@
+# Android
+*.iml
+.gradle/
+local.properties
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# iOS / Xcode
+.build/
+DerivedData/
+*.xcworkspace
+!default.xcworkspace
+*.xcuserstate
+Pods/
+*.ipa
+
+# Common
+.idea/
+.DS_Store
+*.keystore
+*.jks
+!debug.keystore
