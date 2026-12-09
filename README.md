@@ -81,11 +81,23 @@ platforms before any build is called done.
 
 ## Status / roadmap
 
-- [ ] Shared wire-format spec finalized (Noise envelopes, message types)
-- [ ] Android implementation (crypto, protocol, mesh, BLE transport, UI)
-- [ ] iOS implementation (same, in Swift)
+- [x] Shared wire-format spec finalized (Noise envelopes, message types) — [`docs/WIRE_FORMAT.md`](docs/WIRE_FORMAT.md)
+- [x] Android implementation (crypto, protocol, mesh, BLE transport, UI) — 65 tests passing
+- [x] iOS implementation (same, in Swift) — 57 tests passing
 - [ ] Cross-platform interoperability test (Android ↔ iOS message
-      exchange, verified on real devices)
+      exchange, verified on real devices) — **not performed**, no physical
+      devices available in this environment; see
+      [`docs/INTEROP_TEST_RESULTS.md`](docs/INTEROP_TEST_RESULTS.md) for
+      what was verified instead (matching wire-format and crypto vectors
+      on both platforms) and what that does and doesn't establish.
+
+No Android emulator or iOS simulator with real Bluetooth hardware exists
+in this environment either, so every BLE-transport file on both platforms
+compiles clean against the real platform APIs but has not been run on a
+real device. `MeshBackgroundController`/`MeshForegroundService`'s
+non-BLE wiring (handshake routing, delivery receipts, SOS, channel
+broadcast) **is** verified, via a fake in-memory transport that stands in
+for the real radio — see `MeshBackgroundControllerTests.swift`.
 
 Full task breakdown: [`docs/superpowers/plans/2026-12-09-app-c-cross-platform-ble.md`](docs/superpowers/plans/2026-12-09-app-c-cross-platform-ble.md).
 
