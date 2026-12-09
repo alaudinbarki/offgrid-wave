@@ -22,14 +22,25 @@ public final class MeshBackgroundController {
     private let receiptTracker: DeliveryReceiptTracker
     private let sosBeacon: SosBeacon
     private let sessionManager: PeerSessionManager
-    private let bleTransport: BleTransport
+    private let bleTransport: Transport
     private let pendingStoreURL: URL
 
     private var joinedChannelKeys: [String: Data] = [:]
 
     public var onDecryptedMessage: (Data, Data) -> Void = { _, _ in }
+    public var onSosReceived: (Data, Data) -> Void = { _, _ in }
 
-    public init(pendingStoreDirectory: URL, bleTransport: BleTransport = BleTransport()) {
+    /// Test-only hook: the id of the last DATA envelope sent, so a test can
+    /// observe its delivery status after an ack comes back. Not used by any
+    /// production caller.
+    public private(set) var lastSentDataEnvelopeId: Data?
+
+    /// This node's own Noise identity public key, to be shared with peers
+    /// (e.g. over the BLE advertisement or out-of-band) so they can address
+    /// a `sendDirectMessage` call's `recipientStaticKey` back to it.
+    public var localPublicKey: Data { identity.publicKey }
+
+    public init(pendingStoreDirectory: URL, bleTransport: Transport = BleTransport()) {
         self.identity = NoisePrimitives.generateX25519KeyPair()
         self.sessionManager = PeerSessionManager(localStatic: identity)
         self.store = MessageStore()
@@ -56,14 +67,44 @@ public final class MeshBackgroundController {
         bleTransport.stop()
     }
 
+    /// `peerId` is the transport-level connection to write to (whatever
+    /// `onPeerDiscovered` reported). `recipientStaticKey` is the recipient's
+    /// Noise identity key. The Noise session is keyed by the identity
+    /// (`peerIdHex(recipientStaticKey)`), not by `peerId`, because that's
+    /// the only key a reply can be classified under on the way back in —
+    /// `handleReceivedEnvelope` always keys by `peerIdHex(envelope.senderId)`,
+    /// and `envelope.senderId` on a reply is the sender's own static key.
     public func sendDirectMessage(peerId: String, recipientStaticKey: Data, plaintext: Data) throws {
-        guard sessionManager.isEstablished(peerId: peerId) else {
-            let handshakeMessage = try sessionManager.initiateHandshake(peerId: peerId)
+        let sessionKey = peerIdHex(recipientStaticKey)
+        guard sessionManager.isEstablished(peerId: sessionKey) else {
+            let handshakeMessage = try sessionManager.initiateHandshake(peerId: sessionKey)
             bleTransport.send(peerId: peerId, envelope: MessageEnvelope(id: randomId(), type: .handshake, ttl: 0, senderId: identity.publicKey, payload: handshakeMessage))
             return // caller retries the send once the handshake completes.
         }
-        guard let ciphertext = try sessionManager.encryptData(peerId: peerId, plaintext: plaintext) else { return }
-        router.send(MessageEnvelope(id: randomId(), type: .data, ttl: relayHopCap, senderId: identity.publicKey, payload: ciphertext, recipientId: recipientStaticKey))
+        guard let ciphertext = try sessionManager.encryptData(peerId: sessionKey, plaintext: plaintext) else { return }
+        let envelope = MessageEnvelope(id: randomId(), type: .data, ttl: relayHopCap, senderId: identity.publicKey, payload: ciphertext, recipientId: recipientStaticKey)
+        lastSentDataEnvelopeId = envelope.id
+        receiptTracker.onSent(envelope.id)
+        router.send(envelope)
+    }
+
+    /// Starts the SOS beacon's capped-exponential-backoff rebroadcast. The
+    /// hosting app is responsible for calling `onSosTick()` periodically
+    /// (e.g. from a repeating timer) so the beacon can rebroadcast or stop.
+    public func sendSos(location: (Double, Double)?) {
+        sosBeacon.start(location: location)
+    }
+
+    public func onSosTick() {
+        sosBeacon.onTick()
+    }
+
+    public func acknowledgeSos() {
+        sosBeacon.acknowledge()
+    }
+
+    public func deliveryStatus(for envelopeId: Data) -> DeliveryStatus? {
+        receiptTracker.statusOf(envelopeId)
     }
 
     public func sendChannelMessage(channelName: String, plaintext: Data) {
@@ -92,6 +133,7 @@ public final class MeshBackgroundController {
         case .data:
             if let plaintext = try? sessionManager.decryptData(peerId: peerIdHex(envelope.senderId), ciphertext: envelope.payload) {
                 onDecryptedMessage(envelope.senderId, plaintext)
+                sendAck(for: envelope)
             }
         case .channel:
             for key in joinedChannelKeys.values {
@@ -100,11 +142,26 @@ public final class MeshBackgroundController {
                     break
                 }
             }
-        default:
+        case .ack:
+            receiptTracker.onAckReceived(envelope.payload)
+        case .sos:
+            onSosReceived(envelope.senderId, envelope.payload)
+        case .handshake:
             break
         }
         store.hold(envelope)
         persistStore()
+    }
+
+    /// Sends a receipt back to the DATA envelope's sender, carrying the
+    /// original envelope's id as the ack's payload, so the sender's
+    /// `DeliveryReceiptTracker` can mark it delivered. Routed through the
+    /// mesh (`router.send`, addressed via `recipientId`) rather than a
+    /// direct transport write, since the original sender may be more than
+    /// one hop away.
+    private func sendAck(for dataEnvelope: MessageEnvelope) {
+        let ack = MessageEnvelope(id: randomId(), type: .ack, ttl: relayHopCap, senderId: identity.publicKey, payload: dataEnvelope.id, recipientId: dataEnvelope.senderId)
+        router.send(ack)
     }
 
     private func persistStore() {
