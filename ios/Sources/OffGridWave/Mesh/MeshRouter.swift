@@ -5,8 +5,8 @@ import Foundation
 /// a multi-day outage (resource-efficiency constraint from the spec).
 public final class MeshRouter {
     public let localSenderId: Data
-    private let onDeliverLocally: (MessageEnvelope) -> Void
-    private let onRelay: (MessageEnvelope) -> Void
+    public var onDeliverLocally: (MessageEnvelope) -> Void
+    public var onRelay: (MessageEnvelope) -> Void
     private let maxSeenEntries: Int
 
     private var seenIds: [String] = []
